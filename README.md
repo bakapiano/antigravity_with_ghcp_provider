@@ -137,20 +137,72 @@ agy --settings '{"modelProvider":"gemini"}' --model gemini-4-neon-medium
 - Antigravity CLI 的状态栏执行模式只有 `default` / `accept-edits` / `auto` / `plan` 四种，**没有单独的 `bypass` 模式标签**；从 `v1.5.7` 起在支持的平台上默认显示 `auto`。
 - `--dangerously-skip-permissions`（`always-proceed`）是**凌驾于所有执行模式之上的全局权限覆盖**，不会改掉右下角的 `auto` 文字，但会覆盖所有常规审批提示（除非命中你手动配置的 `ask` / `deny` 规则）。
 
+### 如何确认走的是本地代理，而不是消耗自己的 Google 账号额度？
+
+- 启动时务必输入 **`agp`**（而不是裸跑 `agy`）。
+- 顶部横幅若显示你的 Gmail / `Google AI Ultra` 等 Google 订阅信息，说明运行的是原版 `agy` 账号登录态；运行 **`agp`** 时，横幅会显示 **`Gemini API key`**，并且本地 `copilot-api` 日志会出现 `POST /v1beta/models/...` 请求记录。
+
 ---
 
 ## 6. 排错与已知注意点
 
-### 1) `gemini-4-neon` 工具调用回传报 `400 invalid_tool_call_format`
+### 1) `gemini-4-neon` 工具调用回传报 `400 invalid_tool_call_format`（已定位根因并给出修复补丁）
 
-在 `copilot-api` `v2.10.5` 上实测：
+在未打补丁的 `copilot-api` `v2.10.5` 上，纯文本对话可以返回 `200 OK`，但触发工具调用（如 `run_command`）并在下一轮回传结果时会报：
 
-- 纯文本对话（`agp -p "Reply with only: OK"`）稳定返回 `200 OK`。
-- 触发 shell 工具调用并在下一轮回传 `functionResponse` 时，曾遇到上游返回：
-  ```text
-  Error 400: Please ensure that the number of function response parts is equal to the number of function call parts of the function call turn. (invalid_tool_call_format)
+```text
+Error 400: Please ensure that the number of function response parts is equal to the number of function call parts of the function call turn. (invalid_tool_call_format)
+```
+
+**根因**：
+
+- Antigravity CLI (`agy` `1.5.24`) 在第二轮请求中发送 `functionResponse` 时，把该条 `contents` 的 `role` 设成了 **`"model"`**（而不是 `"user"` / `"function"`）：
+  ```json
+  { "role": "model", "parts": [{ "functionResponse": { "id": "...", "name": "run_command", "response": { ... } } }] }
   ```
-- 这是 `copilot-api` v2.10.5 翻译 Gemini tool-call 消息结构时的兼容问题；如遇该报错可尝试切换 `/v1beta/models` 列表中的其他模型，或关注 `copilot-api` 后续版本修复。
+- `copilot-api` `v2.10.5` 的 `translateGoogleToMessages`（源码 `src/routes/google/messages-translation.ts`，打包在 `resources/server/server-*.js`）直接按 `content.role === "model"` 把它归入 `pendingModelContents` -> `translateModelParts()`；而 `translateModelParts()` 只处理 `thought` / `functionCall` / `text`，会**静默丢弃 `functionResponse`**，导致发给上游的请求只有 assistant `tool_use` 而缺少对应的 `tool_result`。
+
+**修复（一行补丁）**：
+
+在 `copilot-api` 的 `translateGoogleToMessages` 中（源码 `src/routes/google/messages-translation.ts` 或打包产物 `resources/server/server-*.js`），仅当 `role === "model"` 且不包含 `functionResponse` 时才走模型分支：
+
+```js
+// 修改前
+if (content.role === "model") {
+  pendingModelContents.push(normalizedParts);
+  continue;
+}
+
+// 修改后
+if (content.role === "model" && !normalizedParts.some((part) => Boolean(part.functionResponse))) {
+  pendingModelContents.push(normalizedParts);
+  continue;
+}
+```
+
+Windows 本地已安装 `copilot-api` `v2.10.5` 的一键补丁脚本（需管理员权限，自动先备份 `.bak`）：
+
+```powershell
+$serverDir = 'C:\Program Files\Copilot API Gateway\v2.10.5\resources\server'
+$target = (Get-ChildItem -Path $serverDir -Filter 'server-*.js' | Select-Object -First 1).FullName
+Copy-Item -Path $target -Destination "$target.bak" -Force
+
+$content = [System.IO.File]::ReadAllText($target, [System.Text.Encoding]::UTF8)
+$old = 'if (content.role === "model") {'
+$new = 'if (content.role === "model" && !normalizedParts.some((part) => Boolean(part.functionResponse))) {'
+if ($content.Contains($old)) {
+    [System.IO.File]::WriteAllText($target, $content.Replace($old, $new), [System.Text.UTF8Encoding]::new($false))
+}
+
+Restart-Service -Name '<your-service-name>' -Force
+```
+
+> 打完补丁并重启本地代理后，实测通过 `agp` 直连 `http://127.0.0.1:4141`：
+> - 多轮串行工具调用（`run_command` -> 读取工作区外文件 -> 再次 `run_command`）全部 `HTTP 200`、退出码 `0`。
+> - 单轮并行多工具调用（同时执行多条命令）全部 `HTTP 200`、退出码 `0`。
+> - `/v1/models` 等其他代理接口（Codex / Claude）不受影响。
+>
+> 如后续升级新版 `copilot-api`，请确认上游是否已合入该修复，避免升级覆盖补丁。
 
 ### 2) Windows NSSM 服务升级 `copilot-api` 时报 `Cannot find module 'C:\Program'`
 
