@@ -1,0 +1,166 @@
+# Antigravity CLI (`agy`) + GitHub Copilot provider (`copilot-api`)
+
+推荐方案：**使用独立零污染快捷命令 `agp`，将 Google Antigravity CLI (`agy`) 通过本地 `copilot-api`（`v2.10.5+`）接入 GitHub Copilot 模型**。
+
+```text
+Antigravity CLI (agy)
+  --[Gemini REST /v1beta/models]--> http://127.0.0.1:4141 (copilot-api v2.10.5+)
+  --> GitHub Copilot
+```
+
+> **说明**：
+> - **Google Antigravity 桌面 IDE** 官方明确不支持 BYOK 或自定义 Endpoint（参见[官方 Plans 文档](https://antigravity.google/docs/plans#other)）。
+> - **Antigravity CLI (`agy`)** 官方支持自带 Gemini API Key 与 Gemini-compatible Endpoint（`modelProvider: "gemini"` + `GEMINI_API_KEY` + `GOOGLE_GEMINI_BASE_URL`，参见[官方 Authenticate 文档](https://antigravity.google/docs/install?tab=cli#using-a-gemini-api-key)）。
+> - 这是本地实践整理，不是 Google / GitHub 官方集成。2026-12-04 在 Windows、Antigravity CLI `1.5.24`、`caozhiyuan/copilot-api` `v2.10.5` 上验证。
+
+## 文件
+
+| 文件 | 用途 |
+| --- | --- |
+| [`agp.ps1`](agp.ps1) | Windows 快捷启动脚本（零污染，自动注入环境变量、模型与权限跳过参数） |
+| [`agp.cmd`](agp.cmd) | `cmd.exe` shim，直接调用同目录 `agp.ps1` |
+| [`agp-settings.json`](agp-settings.json) | 仅本次会话生效的 `--settings` 配置文件（不改动全局 `settings.json`） |
+
+本仓库不包含任何登录凭据、真实令牌、个人路径或私人配置。
+
+---
+
+## 1. 安装 Antigravity CLI (`agy`)
+
+Windows (PowerShell)：
+
+```powershell
+irm https://antigravity.google/cli/install.ps1 | iex
+```
+
+默认安装到 `%LOCALAPPDATA%\agy\bin\agy.exe` 并加入用户 `PATH`（新开终端生效）。验证安装：
+
+```powershell
+agy --version
+```
+
+macOS / Linux：
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+---
+
+## 2. 准备并确认本地代理（`copilot-api` v2.10.5+）
+
+Antigravity CLI 在 `modelProvider: "gemini"` 模式下走 **Gemini 原生 REST 协议（`/v1beta/models/...`）**，不走 OpenAI `/v1/chat/completions` 或 `/v1/responses`。
+
+- 老版本 `copilot-api`（例如 `v2.9.19`）没有 `/v1beta/models` 路由，`agy` 直连会直接报 **`HTTP 404 Not Found`**。
+- [`caozhiyuan/copilot-api`](https://github.com/caozhiyuan/copilot-api) 最新版（已验证 **`v2.10.5`**）已原生内置 Antigravity 网关模式（`/v1beta/models`）。
+
+升级并启动本地代理后，确认 `/v1beta/models` 返回 `200` 且包含目标 Gemini 模型：
+
+```powershell
+curl.exe --noproxy "*" --fail --silent --show-error http://127.0.0.1:4141/v1beta/models
+```
+
+若一切正常，返回列表会包含 `models/gemini-4-neon-low` / `medium` / `high` / `xhigh` 等模型。
+
+### 访问范围与安全提示
+
+- 请确保代理仅监听本机回环地址（`--host 127.0.0.1 --port 4141`），不要将无认证代理暴露到局域网或公网。
+- 如果你的 `copilot-api` 开启了客户端 `auth.apiKeys`，`agp.ps1` 会自动从 `%USERPROFILE%\.local\share\copilot-api\config.json` 读取第一个 Key；未开启客户端鉴权时使用占位值 `copilot-api-local`（`agy` 启动时要求 `GEMINI_API_KEY` 非空）。
+
+---
+
+## 3. 配置零污染快捷命令 `agp`（推荐）
+
+将本仓库中的三个文件放到已在用户 `PATH` 里的目录（例如 `%LOCALAPPDATA%\gc2cc\bin` 或自定义 `bin` 目录）：
+
+- `agp.ps1`
+- `agp.cmd`
+- `agp-settings.json`
+
+### 为什么推荐独立脚本而不是写死全局配置？
+
+1. **零污染**：仅在 `agp` 进程内设置 `GOOGLE_GEMINI_BASE_URL` 与 `GEMINI_API_KEY`，不会干扰你已有的 Gemini CLI（如 `~/.gemini/.env`）或原版 Google 账号登录的 `agy`。
+2. **避免直接改 `~/.gemini/antigravity-cli/settings.json` 导致裸跑报错**：官方 `agy` 只要在全局 `settings.json` 写了 `"modelProvider": "gemini"`，在没 export `GEMINI_API_KEY` 的终端里直接运行 `agy` 会拒绝启动。
+3. **规避 Windows PowerShell 5.1 引号剥离问题**：`agp.ps1` 通过 `--settings agp-settings.json` 传入文件路径，而不是把内联 JSON 字符串拼在命令行里。
+
+### 常用命令
+
+```powershell
+# 交互模式（默认 gemini-4-neon-medium + 跳过全部权限确认 + 允许访问工作区外文件）
+agp
+
+# 指定其他模型或推理档位
+agp --model gemini-4-neon-high
+
+# 单次非交互调用
+agp -p "Reply with only: OK"
+
+# 查看模型列表（子命令不会错误附带 --model / --dangerously-skip-permissions）
+agp models
+```
+
+---
+
+## 4. 手动 / 全局持久化方式（备选）
+
+如果不想用脚本、只在当前终端临时跑一次：
+
+```powershell
+$env:GEMINI_API_KEY = "copilot-api-local"
+$env:GOOGLE_GEMINI_BASE_URL = "http://127.0.0.1:4141"
+agy --settings '{"modelProvider":"gemini"}' --model gemini-4-neon-medium
+```
+
+如果要全局持久化，在 `%USERPROFILE%\.gemini\antigravity-cli\settings.json`（macOS/Linux 为 `~/.gemini/antigravity-cli/settings.json`）写入：
+
+```json
+{
+  "modelProvider": "gemini"
+}
+```
+
+并长期导出环境变量 `GEMINI_API_KEY` 与 `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:4141`。注意：**只设环境变量不写 `modelProvider: "gemini"` 不会生效**。
+
+---
+
+## 5. 跳过所有权限确认（Bypass）及 FAQ
+
+`agp` 默认开启两项配置以实现全自动执行（高风险，请在受信任环境使用）：
+
+1. CLI 参数 `--dangerously-skip-permissions`（对应 `always-proceed`）：自动放行文件修改、终端命令、网络请求与 MCP 工具，不再逐次弹窗确认。
+2. `agp-settings.json` 中的 `"allowNonWorkspaceAccess": true`：允许读写当前工作区之外的文件。
+
+### 为什么加了 `--dangerously-skip-permissions`，进去后右下角还是显示 `auto`？
+
+这是**正常现象**，权限跳过已经生效：
+
+- Antigravity CLI 的状态栏执行模式只有 `default` / `accept-edits` / `auto` / `plan` 四种，**没有单独的 `bypass` 模式标签**；从 `v1.5.7` 起在支持的平台上默认显示 `auto`。
+- `--dangerously-skip-permissions`（`always-proceed`）是**凌驾于所有执行模式之上的全局权限覆盖**，不会改掉右下角的 `auto` 文字，但会覆盖所有常规审批提示（除非命中你手动配置的 `ask` / `deny` 规则）。
+
+---
+
+## 6. 排错与已知注意点
+
+### 1) `gemini-4-neon` 工具调用回传报 `400 invalid_tool_call_format`
+
+在 `copilot-api` `v2.10.5` 上实测：
+
+- 纯文本对话（`agp -p "Reply with only: OK"`）稳定返回 `200 OK`。
+- 触发 shell 工具调用并在下一轮回传 `functionResponse` 时，曾遇到上游返回：
+  ```text
+  Error 400: Please ensure that the number of function response parts is equal to the number of function call parts of the function call turn. (invalid_tool_call_format)
+  ```
+- 这是 `copilot-api` v2.10.5 翻译 Gemini tool-call 消息结构时的兼容问题；如遇该报错可尝试切换 `/v1beta/models` 列表中的其他模型，或关注 `copilot-api` 后续版本修复。
+
+### 2) Windows NSSM 服务升级 `copilot-api` 时报 `Cannot find module 'C:\Program'`
+
+如果你的本地 4141 代理是以 Windows NSSM 服务运行，且 `main.js` 位于带空格路径（如 `C:\Program Files\Copilot API Gateway\v2.10.5\resources\server\main.js`）：
+
+- 在 Windows PowerShell 5.1 中直接执行 `& nssm.exe set <service> AppParameters '"C:\Program Files\..." ...'` 时，内层双引号会被 PowerShell 传参剥离，导致 `node.exe` 启动时报错 `Cannot find module 'C:\Program'`。
+- **解决方法**：用管理员权限直接写入服务注册表项（即 `nssm set` 的底层存储），即可精确保留引号：
+
+```powershell
+$regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\<your-service-name>\Parameters'
+$params  = '"C:\Program Files\Copilot API Gateway\v2.10.5\resources\server\main.js" start --host 127.0.0.1 --port 4141'
+Set-ItemProperty -Path $regPath -Name 'AppParameters' -Value $params
+```
