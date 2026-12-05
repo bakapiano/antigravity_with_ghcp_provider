@@ -1,17 +1,20 @@
-# Antigravity CLI (`agy`) + GitHub Copilot provider (`copilot-api`)
+# Antigravity (CLI + Desktop) + GitHub Copilot provider (`copilot-api`)
 
-推荐方案：**使用独立零污染快捷命令 `agp`，将 Google Antigravity CLI (`agy`) 通过本地 `copilot-api`（`v2.10.5+`）接入 GitHub Copilot 模型**。
+将 Google Antigravity（**桌面版 Antigravity Desktop** 与 **CLI `agy`**）通过本地 `copilot-api`（`v2.10.5+`）接入 GitHub Copilot 模型：
+
+- **Antigravity 桌面版（+ 全局 CLI）**：通过官方 **Enterprise Gateway** 配置（`~/.gemini/config/config.json`）直连本地 `http://127.0.0.1:4141`，或使用 [CC Switch](https://github.com/farion1231/cc-switch) 一键切换。
+- **Antigravity CLI (`agy`) 零污染模式**：使用独立快捷命令 `agp`，仅在当前进程注入环境变量，不改动全局配置、不影响原版 Google 账号登录。
 
 ```text
-Antigravity CLI (agy)
+Antigravity Desktop / CLI (agy)
   --[Gemini REST /v1beta/models]--> http://127.0.0.1:4141 (copilot-api v2.10.5+)
   --> GitHub Copilot
 ```
 
 > **说明**：
-> - **Google Antigravity 桌面 IDE** 官方明确不支持 BYOK 或自定义 Endpoint（参见[官方 Plans 文档](https://antigravity.google/docs/plans#other)）。
-> - **Antigravity CLI (`agy`)** 官方支持自带 Gemini API Key 与 Gemini-compatible Endpoint（`modelProvider: "gemini"` + `GEMINI_API_KEY` + `GOOGLE_GEMINI_BASE_URL`，参见[官方 Authenticate 文档](https://antigravity.google/docs/install?tab=cli#using-a-gemini-api-key)）。
-> - 这是本地实践整理，不是 Google / GitHub 官方集成。2026-12-04 在 Windows、Antigravity CLI `1.5.24`、`caozhiyuan/copilot-api` `v2.10.5` 上验证。
+> - **Antigravity 桌面版（>= `2.15.0`）**：设置 UI 里没有常规 BYOK 输入框，但官方支持通过 **Enterprise Gateway**（`~/.gemini/config/config.json` 顶层 `gateway` 字段，参见[官方 Enterprise Gateway 文档](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway)）接入自定义网关，协议支持 `genai`（Gemini 原生）和 `openai`。
+> - **Antigravity CLI (`agy`)**：同时支持 Enterprise Gateway 与自带 Gemini API Key 模式（`modelProvider: "gemini"` + `GEMINI_API_KEY` + `GOOGLE_GEMINI_BASE_URL`，参见[官方 Authenticate 文档](https://antigravity.google/docs/install?tab=cli#using-a-gemini-api-key)）。
+> - 这是本地实践整理，不是 Google / GitHub 官方集成。已在 Windows、Antigravity Desktop `2.36.0`、Antigravity CLI `1.5.24` / `1.5.25`、`caozhiyuan/copilot-api` `v2.10.5` 上验证。
 
 ## 文件
 
@@ -123,7 +126,65 @@ agy --settings '{"modelProvider":"gemini"}' --model gemini-4-neon-medium
 
 ---
 
-## 5. 跳过所有权限确认（Bypass）及 FAQ
+## 5. Antigravity 桌面版（Antigravity Desktop）接入本地 4141 网关
+
+Antigravity 桌面版与 `agy` CLI 共享同一份用户级配置文件 `%USERPROFILE%\.gemini\config\config.json`（macOS / Linux 为 `~/.gemini/config/config.json`）。通过写入顶层 `gateway` 字段即可让桌面版走本地 `copilot-api` 4141 端口。
+
+### 方式 A：直接编辑 `config.json`（推荐，无需额外软件）
+
+打开 `%USERPROFILE%\.gemini\config\config.json`，**保留原有的 `plugins`、`sidecars`、`userSettings` 等字段不动**，在顶层加入 `gateway`：
+
+```json
+{
+  "gateway": {
+    "enabled": true,
+    "url": "http://127.0.0.1:4141",
+    "apiKey": "copilot-api-local",
+    "wireProtocol": "genai"
+  }
+}
+```
+
+- **模型列表**：不写 `models` 字段时，Antigravity 会自动从 `http://127.0.0.1:4141/v1beta/models` 拉取完整模型列表。如果希望指定默认模型或只暴露部分模型，可以在顶层追加 `models`：
+  ```json
+  "models": {
+    "defaultModelId": "gemini-4-neon-medium",
+    "list": [
+      { "modelId": "gemini-4-neon-medium" },
+      { "modelId": "gemini-4-neon-high" }
+    ]
+  }
+  ```
+- **API Key**：如果 `copilot-api` 开启了客户端 `auth.apiKeys`，请把 `apiKey` 替换为实际 Key；未开启鉴权时填任意非空占位值（如 `copilot-api-local`）即可。
+- **生效方式**：**重启 Antigravity 桌面版**（桌面版仅在启动时读取网关配置与模型列表，且从开始菜单 / Dock 启动通常不继承终端环境变量）。
+
+#### 验证是否生效
+
+- **桌面版**：重启后底部状态栏应显示 `Connected: Enterprise Gateway`（Account Settings 显示 `Enterprise Gateway Mode Active`），模型选择器中会出现 4141 返回的模型列表（如 `Gemini 4 Neon (github-copilot) (Medium)` 等）。
+- **命令行快速自检**（可先在不改 `config.json` 的情况下用环境变量验证连通性）：
+  ```powershell
+  $env:AGY_LLM_GATEWAY_URL = "http://127.0.0.1:4141"
+  $env:AGY_LLM_GATEWAY_API_KEY = "copilot-api-local"
+  $env:AGY_LLM_GATEWAY_WIRE_PROTOCOL = "genai"
+  agy -p "Reply with only: GATEWAY_OK" --model gemini-4-neon-medium
+  ```
+
+#### 注意事项与切回官方 Google 账号
+
+- **与 Google 账号互斥**：开启 `gateway.enabled: true` 后，Antigravity 桌面版与直接裸跑的 `agy` CLI 都会走网关模式，不再使用 Google 账号登录态与订阅额度。
+- **切回官方账号**：将 `gateway.enabled` 改为 `false`（或移除 `gateway` 字段），然后重启桌面版即可恢复 Google 账号登录。
+
+### 方式 B：使用 CC Switch 可视化一键切换
+
+如果需要频繁在本地 `4141`、其他第三方中转站和官方 Google 账号之间切换，可以使用 [**CC Switch (`farion1231/cc-switch`)**](https://github.com/farion1231/cc-switch)（`v4.0.45+`）：
+
+- 在 Antigravity 页面添加自定义 Provider（地址填 `http://127.0.0.1:4141`，协议选 `genai`，Key 填 `copilot-api-local` 或实际 Key）。
+- 切换卡片时，CC Switch 会自动读写 `~/.gemini/config/config.json` 顶层的 `gateway` / `models`（或通过其本地路由代理 `http://127.0.0.1:15721/agy` 转发，支持用量统计与故障转移）；切回官方卡片时会自动清除网关配置。
+- 每次切换 Provider 或变更模型后，同样需要**重启 Antigravity 桌面版**。
+
+---
+
+## 6. 跳过所有权限确认（Bypass）及 FAQ
 
 `agp` 默认开启两项配置以实现全自动执行（高风险，请在受信任环境使用）：
 
@@ -144,7 +205,7 @@ agy --settings '{"modelProvider":"gemini"}' --model gemini-4-neon-medium
 
 ---
 
-## 6. 排错与已知注意点
+## 7. 排错与已知注意点
 
 ### 1) `gemini-4-neon` 工具调用回传报 `400 invalid_tool_call_format`（已定位根因并给出修复补丁）
 
